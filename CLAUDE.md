@@ -307,10 +307,19 @@ De los **7,884 CPs** con estación, **7,773 (98.59%)** caen en un solo municipio
 107 se reparten entre dos y 4 entre tres o más. Es la base para cruzar cualquier dato
 oficial publicado por municipio —Gas LP, por ejemplo— contra los CPs que consume Clara.
 
-### Cómo se rehace
+### Dónde viven las capas (22 Dic 2026)
+**`/Users/javierdiaz/gasgas-repos/inegi-capas/`** — `00mun.*` y `00ent.*`, **75 MB**.
+Es lo único que necesitan este cruce y el proceso semanal de Gas LP.
+
+⚠️ **El zip de 2.8 GB se borró a propósito.** Era un zip de zips del que solo se usaban
+esas dos capas; guardarlo entero costaba 37 veces más espacio sin aportar nada.
+`scripts/gaslpSemana.py` busca la carpeta solo y acepta `GASLP_INEGI=<ruta>` para forzarla.
+
+### Cómo se rehace desde cero
 El paquete del INEGI es un zip de zips (2.7 GB); dentro, `marco_geoestadistico_integrado_2026.zip`
-trae `conjunto_de_datos/00mun.shp`. Se necesita `geopandas`. **El entorno de Claude no tiene
-salida de red a inegi.org.mx**: la descarga la hace J y el procesamiento se hace local.
+trae `conjunto_de_datos/00mun.shp` y `00ent.shp` — extraer **solo esas** a `inegi-capas/`.
+Se necesita `geopandas`. **El entorno de Claude no tiene salida de red a inegi.org.mx**:
+la descarga la hace J y el procesamiento se hace local.
 
 ---
 

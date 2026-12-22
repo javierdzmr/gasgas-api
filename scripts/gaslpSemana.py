@@ -9,7 +9,24 @@ import sys, re, unicodedata, difflib
 import pdfplumber, geopandas as gpd, pandas as pd
 
 PDF, SEM_INI, SEM_FIN, SALIDA = sys.argv[1:5]
-INEGI = "/sessions/admiring-wizardly-sagan/inegi/conjunto_de_datos"
+# Capas del INEGI (00mun.shp y 00ent.shp). Se guardan sueltas, NO el zip de
+# 2.8 GB del que salieron: son 75 MB y es lo unico que el proceso necesita.
+# Se puede forzar la ruta con la variable GASLP_INEGI.
+import os, glob
+def _capas():
+    cands = [os.environ.get("GASLP_INEGI"),
+             "/Users/javierdiaz/gasgas-repos/inegi-capas"]
+    cands += glob.glob("/sessions/*/mnt/gasgas-repos/inegi-capas")
+    cands += glob.glob("/sessions/*/inegi/conjunto_de_datos")
+    for c in cands:
+        if c and os.path.exists(os.path.join(c, "00mun.shp")):
+            return c
+    raise SystemExit(
+        "No encuentro 00mun.shp. Esperaba la carpeta inegi-capas en gasgas-repos.\n"
+        "Si se borro, se vuelve a bajar el paquete del INEGI y se extraen\n"
+        "conjunto_de_datos/00mun.* y 00ent.*, o se apunta con GASLP_INEGI=<ruta>.")
+INEGI = _capas()
+print(f"capas INEGI     : {INEGI}")
 
 def base(s):
     s = str(s or "").strip().lower()
