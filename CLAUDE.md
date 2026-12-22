@@ -90,6 +90,7 @@ gasgas-api/
 | `ALERTAS_CORREOS` | No | A quién avisar. Default `javier@` y `cesar@gasgas.com.mx` |
 | `ALERTA_CONEXIONES_PCT` | No | Umbral del aviso (default 70). Bajarlo a `1` sirve para probar el envío |
 | `DB_POOL_MAX` | No | Tope del pool del servicio web (default 4). **No subirlo sin leer el incidente del 10 Ago** |
+| `GASLP_DEMO_KEY` | Para el demo de Gas LP | Llave del endpoint `/api/demo/gas-lp/:cp`. **Si no está, el endpoint responde 503 y no abre.** Puesta en dev y producción el 22 Dic |
 
 ⚠️ Las cuatro nuevas están en **dev y producción** desde el 9 Ago. Al crear un servicio nuevo hay que copiarlas.
 
@@ -112,6 +113,11 @@ node scripts/updateHistoricosDaily.js
 ### gas_stations
 Padrón de **14,194** estaciones. Columnas clave: `id`, `estado`, `municipio`, `cp`, `lat`, `lng`, `cre_id`, `estado_slug`.
 **7,884 CPs** distintos con estación · **4 estaciones sin CP válido** (medido 1 Oct 2026).
+
+**Columnas de municipio real (22 Dic 2026):** `municipio_real`, `cvegeo_municipio`,
+`municipio_metodo`, `municipio_actualizado_en`. Ver "Municipio real por geografía" abajo.
+⚠️ `municipio` (el viejo) **no se tocó** y sigue alimentando los cortes, la API de Clara y
+`/reporte`. Para cualquier agrupación nueva por municipio, usar `cvegeo_municipio`.
 
 ⚠️ Estas dos cifras cambiaron mucho el 2 Sep 2026 al completar el padrón con el archivo de Clara:
 de 4,911 a 7,884 CPs, y de 3,524 a 4 estaciones sin código postal. **Si aparecen 5,013 CPs o
@@ -190,6 +196,43 @@ recálculo fresco y sale con código 1 si algo no cuadra. Solo tolera diferencia
 
 Índices para los topes: `prospectos(email)`, `(dominio, created_at)`, `(ip, created_at)`, `(created_at)`.
 
+### gas_lp_precios (22 Dic 2026)
+Precios **máximos autorizados** de Gas LP, publicados por la CNE **una vez por semana**.
+PK `(cvegeo, semana_inicio)` · índice `idx_gaslp_semana (semana_inicio DESC)`.
+Columnas: `cvegeo`, `semana_inicio`, `semana_fin`, `estado`, `municipio_cne`, `municipio_inegi`,
+`region`, `precio_kg`, `precio_litro`, `cargado_en`.
+
+**2,476 municipios en 220 regiones**, los 32 estados. Cada semana se agrega, no se reemplaza:
+el endpoint sirve `MAX(semana_inicio)` y lo viejo queda como historia.
+
+⚠️ **No es un precio observado por estación, es el tope legal por municipio.** Decirlo así
+siempre: es la diferencia con los datos de gasolina, donde sí medimos estación por estación.
+
+**Cobertura para Clara:** 7,870 de 7,886 CPs con estación (99.8%), vía
+`gas_stations.cvegeo_municipio`. 111 CPs caen en más de un municipio; 25 de ellos con precio
+distinto (brecha máxima $0.96/L). El endpoint devuelve el municipio con más estaciones y el
+desglose completo — **nunca un promedio**, que escondería la ambigüedad.
+
+⚠️ **Dos municipios de Oaxaca comparten nombre con otro del mismo estado**: *San Pedro Mixtepec*
+(20318 y 20319) y *San Juan Mixtepec* (20208 y 20209). El emparejamiento por nombre se quedaba
+con uno solo y tiraba el otro — y el que tiraba era el 20318, que **sí tiene 7 estaciones en 6 CPs**.
+Corregido: a cada homónimo se le asigna una clave distinta. Los dos San Juan Mixtepec tienen
+**precios distintos** y se asignaron por orden de aparición, sin verificar: ninguno tiene
+gasolinera, así que no afecta a ningún cliente, pero esa pareja puede estar cruzada.
+
+### Cómo se rehace cada semana
+1. La CNE publica en https://www.gob.mx/cne/articulos/precios-maximos-de-gas-lp-399035.
+   El enlace del PDF lleva un id de archivo **impredecible** (`.../file/1121911/...`), así que
+   automatizarlo exige leer esa página, no armar la URL.
+2. `trabajo2/semana.py <pdf> <inicio> <fin> <csv>` extrae y liga al INEGI.
+   **La extracción va por posición de palabra, no por detección de tablas**: `extract_table`
+   falla en los renglones donde el nombre del municipio se parte en dos líneas.
+3. `cargar-gaslp.js` carga el CSV (idempotente, `ON CONFLICT DO UPDATE`).
+
+**Verificación externa de la semana del 20–26 Dic:** CDMX 21.06 · Toluca 21.07 · Guadalajara 21.23 ·
+Monterrey 21.09 · Puebla 20.78 · Xalapa 20.92 — 6 de 6 iguales a lo que publicó la prensa.
+Vale la pena repetir ese cotejo cuando cambie el extractor.
+
 ### Strapi y la DB
 Strapi comparte esta base (tablas `admin_*`, `up_*`, `strapi_*`, `sessions`, `brands`) y en el pasado borró tablas al hacer deploy. La protección `CREATE TABLE IF NOT EXISTS` + `initTables()` lo resuelve.
 
@@ -227,6 +270,46 @@ puede armar con ese campo**; se armó por **rangos de CP**, que sí mapean limpi
 Resultado: 13,822 estaciones por CP (97.4%), 360 por vecino más cercano, 12 corregidas a mano
 (el padrón traía el CP mal: cuatro gasolineras de Ecatepec vienen con CP de Toluca).
 `gasgas_area_metodo` guarda cuál se usó: `cp` · `vecino` · `geo`.
+
+---
+
+## Municipio real por geografía (22 Dic 2026)
+
+Resuelve de raíz el problema conocido #23. Fuente: **Marco Geoestadístico 2026 del INEGI**
+(capa `00mun.shp`, 2,478 municipios, proyección EPSG:6372 — hay que reproyectar a EPSG:4326
+o el cruce devuelve cero). Se asignó municipio a cada estación por punto-en-polígono con
+sus propias `lat`/`lng`.
+
+| Resultado | |
+|---|---|
+| Estaciones asignadas | 14,192 de 14,194 |
+| Por caer dentro del polígono | 14,187 |
+| Por municipio más cercano | 5 (costa, ≤19 km) |
+| Sin ubicación confiable | 2 — ids **29176** y **30040** |
+| Municipios distintos | **1,578** |
+
+⚠️ **El campo viejo estaba mal en el 48.4% de las estaciones** (6,866 de 14,192). No eran
+errores de captura: guardaba **ciudades**, no municipios. Cancún→Benito Juárez,
+Los Mochis→Ahome, Villahermosa→Centro, Ciudad Obregón→Cajeme, Ciudad Juárez→Juárez.
+El Edomex pasó de 265 valores distintos a 118 municipios reales.
+
+⚠️ **32 estaciones tenían el signo de la longitud invertido** y caían en Asia o África
+(ej. Zapopan en `+103.42` en vez de `−103.42`). La corrección de signo se aplicó **solo al
+cálculo**; `lat`/`lng` en la base siguen con el signo malo. Pendiente decidir si se corrigen.
+
+⚠️ **Dos estaciones sin ubicación usable:** la **29176** (Jalisco, CP 44330) tiene
+coordenadas `0, −2` — Golfo de Guinea; la **30040** (Sinaloa) cae a 59 km del municipio
+más cercano. Quedaron con `municipio_metodo = 'sin_ubicacion_confiable'`.
+
+### Puente código postal → municipio
+De los **7,884 CPs** con estación, **7,773 (98.59%)** caen en un solo municipio;
+107 se reparten entre dos y 4 entre tres o más. Es la base para cruzar cualquier dato
+oficial publicado por municipio —Gas LP, por ejemplo— contra los CPs que consume Clara.
+
+### Cómo se rehace
+El paquete del INEGI es un zip de zips (2.7 GB); dentro, `marco_geoestadistico_integrado_2026.zip`
+trae `conjunto_de_datos/00mun.shp`. Se necesita `geopandas`. **El entorno de Claude no tiene
+salida de red a inegi.org.mx**: la descarga la hace J y el procesamiento se hace local.
 
 ---
 
@@ -278,6 +361,7 @@ FROM prices WHERE regular > 0 AND date >= NOW() - INTERVAL '30 days';
 | `GET /api/marcas` | — | Promedios por marca comercial |
 | `GET /api/stats-hoy` | — | `{precios_hoy, precios_validados, precios_descartados, registros_hoy, fecha}`. **`precios_hoy` es la suma de valores individuales** (regular+premium+diesel), no de estaciones. `precios_validados` aplica los rangos; el descarte (~2%) es la evidencia del filtro |
 | `GET /api/demo/cp` | `cp`, `product` | **Demo de nivel CP.** Whitelist de 8 CPs + rate limit 30/h por IP |
+| `GET /api/demo/gas-lp/:cp` | — | **22 Dic 2026.** Precio máximo autorizado de Gas LP del municipio donde cae el CP. Requiere `x-api-key` = `GASLP_DEMO_KEY`; **sin la variable responde 503** (falla cerrado a propósito). 300 consultas/h por IP · `Cache-Control: no-store`. Sirve siempre la semana más reciente de `gas_lp_precios` |
 | `POST /api/lead` | — | Captura de prospectos (legado) |
 | `POST /api/solicitar-acceso` | — | **Motor del demo.** Ver sección "Demo self-service" |
 | `GET /api/reporte-semanal` | — | **11 Sep 2026.** Corte semanal completo: nacional + 6 Áreas + 32 estados, los 3 productos, las 3 últimas semanas y el cambio vs. semana / 1 año / 2 años. Alimenta `/reporte` |
@@ -670,8 +754,11 @@ Solo se registra lo que el cliente puede notar: **campos y endpoints nuevos, fre
 27. **La cintilla brincaba** — dos causas: (a) se recalculaba en cada render y el feed dispara uno
     cada 2.6 s; (b) con `gap` + `padding-left`, el `-50%` caía 48 px antes del inicio de la copia.
     Resuelto 9 Ago: lista congelada + dos copias explícitas
-23. **`gas_stations.municipio` son localidades, no municipios** — no sirve para agrupar por municipio real.
-    Usar CP o lat/lng (ver Áreas GasGas)
+23. ~~**`gas_stations.municipio` son localidades, no municipios**~~ — **resuelto 22 Dic 2026**.
+    Estaba mal en el **48.4%** del padrón (6,866 de 14,192): guardaba ciudades, no municipios.
+    Ya existe `cvegeo_municipio` / `municipio_real`, asignado por geografía contra los polígonos
+    del INEGI. **Usar esas columnas para cualquier agrupación nueva**; el campo `municipio` sigue
+    ahí sin tocar porque lo consumen los cortes, Clara y `/reporte`. Ver "Municipio real por geografía"
 24. **Al medir animaciones con el navegador: verificar `document.visibilityState`** — Chrome congela
     animaciones y temporizadores en pestañas de fondo. El 9 Ago diagnostiqué un "hilo saturado" que
     en realidad era el ahorro de energía de Chrome. Perdí media hora
