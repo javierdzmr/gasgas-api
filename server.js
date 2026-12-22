@@ -682,6 +682,144 @@ app.get("/api/demo/cp", async (req, res) => {
 });
 
 // ==============================
+// 🔥 DEMO GAS LP — precio máximo autorizado, consultado por código postal
+//
+//    El dato oficial se publica por MUNICIPIO (una vez por semana, agrupado en
+//    regiones). Clara consulta por CP. El puente entre ambos es
+//    gas_stations.cvegeo_municipio, asignado por geografía contra los polígonos
+//    del INEGI el 22 Dic 2026 — NO el campo `municipio` viejo, que traía
+//    ciudades y estaba mal en el 48.4% del padrón.
+//
+//    Cobertura medida: 7,870 de 7,886 CPs con estación (99.8%).
+//    111 CPs caen en más de un municipio; de esos, 25 con precio distinto.
+//    En ese caso se devuelve el municipio con más estaciones y el detalle
+//    completo en `municipios_en_el_cp`: inventar un promedio sería esconder
+//    la ambigüedad en vez de reportarla.
+//
+//    Requiere GASLP_DEMO_KEY. Si la variable no está, el endpoint NO abre
+//    (503): falla cerrado a propósito, para no publicar el catálogo entero.
+// ==============================
+const gaslpHits = new Map(); // ip -> { n, reset }
+function gaslpRateLimit(req, res) {
+  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  const ahora = Date.now();
+  let reg = gaslpHits.get(ip);
+  if (!reg || ahora > reg.reset) { reg = { n: 0, reset: ahora + 3600_000 }; gaslpHits.set(ip, reg); }
+  reg.n++;
+  if (gaslpHits.size > 5000) { // limpieza para no crecer sin límite
+    for (const [k, v] of gaslpHits) if (ahora > v.reset) gaslpHits.delete(k);
+  }
+  if (reg.n > 300) {
+    res.status(429).json({
+      error: "Límite de la demostración excedido (300 consultas por hora).",
+      contacto: "hola@gasgas.com.mx"
+    });
+    return false;
+  }
+  return true;
+}
+
+app.get("/api/demo/gas-lp/:cp", async (req, res) => {
+  // Respuesta con llave: nunca debe quedarse en una caché compartida.
+  res.set("Cache-Control", "no-store");
+  try {
+    const llave = process.env.GASLP_DEMO_KEY;
+    if (!llave) {
+      return res.status(503).json({
+        error: "La demostración de Gas LP no está habilitada.",
+        contacto: "hola@gasgas.com.mx"
+      });
+    }
+    if (String(req.headers["x-api-key"] || "") !== llave) {
+      return res.status(401).json({
+        error: "Falta la llave de la demostración.",
+        como: "Enviar el encabezado x-api-key.",
+        contacto: "hola@gasgas.com.mx"
+      });
+    }
+    if (!gaslpRateLimit(req, res)) return;
+
+    const crudo = String(req.params.cp || "").trim();
+    if (!/^\d{1,5}$/.test(crudo)) {
+      return res.status(400).json({
+        error: "Código postal inválido. Se esperan 5 dígitos.",
+        ejemplo: "/api/demo/gas-lp/64000"
+      });
+    }
+    const cp = crudo.padStart(5, "0");
+
+    const { rows } = await pool.query(`
+      WITH mun AS (
+        SELECT g.cvegeo_municipio AS cvegeo, COUNT(*)::int AS estaciones
+          FROM gas_stations g
+         WHERE g.cp = $1
+           AND g.cvegeo_municipio IS NOT NULL
+         GROUP BY 1
+      )
+      SELECT m.cvegeo,
+             m.estaciones,
+             l.estado,
+             l.municipio_inegi          AS municipio,
+             l.region,
+             l.precio_litro::text       AS precio_litro,
+             l.precio_kg::text          AS precio_kilo,
+             l.semana_inicio::text      AS semana_inicio,
+             l.semana_fin::text         AS semana_fin
+        FROM mun m
+        JOIN gas_lp_precios l
+          ON l.cvegeo = m.cvegeo
+         AND l.semana_inicio = (SELECT MAX(semana_inicio) FROM gas_lp_precios)
+       ORDER BY m.estaciones DESC, l.precio_litro DESC
+    `, [cp]);
+
+    if (!rows.length) {
+      return res.status(404).json({
+        cp,
+        error: "No tenemos precio de Gas LP para ese código postal.",
+        motivo: "El código postal no está en nuestro padrón de ubicaciones, o su municipio no aparece en la publicación vigente.",
+        cobertura: "7,870 de 7,886 códigos postales (99.8%).",
+        contacto: "hola@gasgas.com.mx"
+      });
+    }
+
+    const p = rows[0];
+    const salida = {
+      cp,
+      municipio: p.municipio,
+      estado: p.estado,
+      cvegeo: p.cvegeo,
+      region_oficial: p.region,
+      gas_lp: {
+        precio_litro: Number(p.precio_litro),
+        precio_kilo: Number(p.precio_kilo),
+        moneda: "MXN",
+        iva: "incluido",
+        tipo: "precio máximo autorizado"
+      },
+      vigencia: { desde: p.semana_inicio, hasta: p.semana_fin, frecuencia: "semanal" },
+      demo: true,
+      nota: "Demostración. El Gas LP se publica como precio máximo autorizado por municipio, no como precio observado en cada estación."
+    };
+
+    if (rows.length > 1) {
+      salida.municipios_en_el_cp = rows.map(r => ({
+        municipio: r.municipio,
+        cvegeo: r.cvegeo,
+        estaciones: r.estaciones,
+        precio_litro: Number(r.precio_litro),
+        precio_kilo: Number(r.precio_kilo)
+      }));
+      salida.nota_municipio = "Este código postal abarca más de un municipio. Se devuelve el de mayor presencia; el detalle completo va en municipios_en_el_cp.";
+    }
+
+    res.json(salida);
+  } catch (err) {
+    console.error("ERROR /demo/gas-lp:", err);
+    res.status(500).json({ error: "Error obteniendo el precio de Gas LP" });
+  }
+});
+
+// ==============================
 // 🎯 EMBUDO COMERCIAL — asistente de /datos
 //    Captura el prospecto, calcula su estimado, emite llave de evaluación
 //    (7 días · 500 llamadas · niveles estado y municipio) y arma el mensaje
