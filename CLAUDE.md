@@ -533,7 +533,27 @@ de ese mercado. Objetivo: ser la página citable de México.
 ## Cloudflare
 
 - SSL Full strict · Always Use HTTPS
-- Cache Rule: `/api/*` → Bypass
+- **Cache Rule única: "Cache API (lectura)"** · `URI Path starts with /api/` · *Eligible for cache* ·
+  Edge TTL = **"Use cache-control header if present, bypass cache if not"** · Browser TTL = respetar origen
+
+⚠️ **Decía "Bypass" en este archivo y era falso** (corregido 22 Dic 2026). La regla estaba en
+**"Ignore cache-control header and use this TTL — 5 minutos"**, es decir, Cloudflare guardaba
+**todo** lo que respondiera 200 bajo `/api/` y tiraba a la basura el `no-store` del servidor.
+Dos consecuencias reales, las dos en producción:
+
+- La respuesta **autenticada** del demo de Gas LP quedó guardada y se servía **sin llave** a
+  cualquiera (`cf-cache-status: HIT`, `age: 156`). La llave no protegía nada después de la primera consulta.
+- **`/api/salud` se estaba cacheando.** UptimeRobot la revisa cada 5 min: con la base caída y el
+  servidor respondiendo 503, Cloudflare podía seguir entregando el 200 viejo y **el monitor se
+  quedaba en verde durante la caída**. La misma trampa de `/api/test`, una capa más arriba.
+
+Con el ajuste, quién se cachea lo decide el **código**: `public, max-age=300` se guarda,
+`no-store` se respeta. Cualquier ruta nueva queda protegida sin tocar Cloudflare.
+
+⚠️ **Cómo verificar de verdad.** Un `BYPASS` en una respuesta **401 no prueba nada**: Cloudflare
+nunca cachea 401. Así dimos por cerrada en octubre la fuga de `/status` sin haberla cerrado.
+La prueba válida es hacer una consulta **con credencial**, y luego pedir la misma dirección
+**sin ella** y mirar `cf-cache-status` y `age`.
 - ⚠️ **Tras cada deploy que cambie HTML hay que hacer Purge Everything**, si no se sigue sirviendo la versión vieja
 - ⚠️ **Email Obfuscation rompe los correos en páginas React**: los `mailto:` de la landing se arman por JavaScript para esquivarlo
 - ⚠️ Rocket Loader debe estar **OFF**
