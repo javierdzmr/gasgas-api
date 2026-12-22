@@ -224,7 +224,8 @@ gasolinera, así que no afecta a ningún cliente, pero esa pareja puede estar cr
 1. La CNE publica en https://www.gob.mx/cne/articulos/precios-maximos-de-gas-lp-399035.
    El enlace del PDF lleva un id de archivo **impredecible** (`.../file/1121911/...`), así que
    automatizarlo exige leer esa página, no armar la URL.
-2. `trabajo2/semana.py <pdf> <inicio> <fin> <csv>` extrae y liga al INEGI.
+2. `scripts/gaslpSemana.py <pdf> <inicio> <fin> <csv>` extrae y liga al INEGI.
+   No corre en Render (necesita `pdfplumber` + `geopandas` y los polígonos del INEGI).
    **La extracción va por posición de palabra, no por detección de tablas**: `extract_table`
    falla en los renglones donde el nombre del municipio se parte en dos líneas.
 3. `cargar-gaslp.js` carga el CSV (idempotente, `ON CONFLICT DO UPDATE`).
