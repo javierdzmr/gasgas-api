@@ -911,6 +911,19 @@ app.get("/api/demo/cp", async (req, res) => {
 //    Requiere GASLP_DEMO_KEY. Si la variable no está, el endpoint NO abre
 //    (503): falla cerrado a propósito, para no publicar el catálogo entero.
 // ==============================
+// Bitacora del demo. Va "dispara y olvida": si la base falla, el cliente
+// igual recibe su respuesta. Lo que NO puede pasar es quedarnos sin saber si
+// lo usan — el contador de las llaves de prueba ya nos hizo eso una vez
+// (problema conocido #20) y /status decia "sin usar" con mil consultas encima.
+function gaslpBitacora(req, status, cp, municipio) {
+  pool.query(
+    `INSERT INTO gas_lp_consultas (cp, status, municipio, ip, user_agent)
+     VALUES ($1, $2, $3, $4, $5)`,
+    [cp || null, status, municipio || null, ipCliente(req) || null,
+     String(req.headers["user-agent"] || "").slice(0, 300)]
+  ).catch(e => console.error("bitacora gas-lp:", e.message));
+}
+
 const gaslpHits = new Map(); // ip -> { n, reset }
 function gaslpRateLimit(req, res) {
   const ip = ipCliente(req) || "?";
@@ -922,6 +935,7 @@ function gaslpRateLimit(req, res) {
     for (const [k, v] of gaslpHits) if (ahora > v.reset) gaslpHits.delete(k);
   }
   if (reg.n > 300) {
+    gaslpBitacora(req, 429, req.params && req.params.cp, null);
     res.status(429).json({
       error: "Límite de la demostración excedido (300 consultas por hora).",
       contacto: "hola@gasgas.com.mx"
@@ -943,6 +957,7 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
       });
     }
     if (String(req.headers["x-api-key"] || "") !== llave) {
+      gaslpBitacora(req, 401, req.params.cp, null);
       return res.status(401).json({
         error: "Falta la llave de la demostración.",
         como: "Enviar el encabezado x-api-key.",
@@ -953,6 +968,7 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
 
     const crudo = String(req.params.cp || "").trim();
     if (!/^\d{1,5}$/.test(crudo)) {
+      gaslpBitacora(req, 400, crudo.slice(0, 20), null);
       return res.status(400).json({
         error: "Código postal inválido. Se esperan 5 dígitos.",
         ejemplo: "/api/demo/gas-lp/64000"
@@ -985,6 +1001,7 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
     `, [cp]);
 
     if (!rows.length) {
+      gaslpBitacora(req, 404, cp, null);
       return res.status(404).json({
         cp,
         error: "No tenemos precio de Gas LP para ese código postal.",
@@ -1025,6 +1042,7 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
       salida.nota_municipio = "Este código postal abarca más de un municipio. Se devuelve el de mayor presencia; el detalle completo va en municipios_en_el_cp.";
     }
 
+    gaslpBitacora(req, 200, cp, p.municipio);
     res.json(salida);
   } catch (err) {
     console.error("ERROR /demo/gas-lp:", err);
@@ -1720,7 +1738,42 @@ app.get("/api/status/checks", async (req, res) => {
       };
     } catch (e) { bloqueos = { error: true }; }
 
-    res.json({ generado: new Date().toISOString(), clara, cobee, seed, cortes, publica, uso, usoClientes, prospectos, bloqueos, conexiones });
+    // Demo de Gas LP de Clara. El dato que más pesa comercialmente no es el
+    // volumen sino el % de 404: si consultan muchos CP que no cubrimos, el
+    // producto no les encaja y conviene saberlo antes que ellos lo digan.
+    let gaslp = { error: true };
+    try {
+      const g = await pool.query(`
+        SELECT
+          MIN(ts) FILTER (WHERE status = 200)                                   AS primera,
+          MAX(ts)                                                               AS ultima,
+          COUNT(*) FILTER (WHERE ts > NOW() - INTERVAL '24 hours')::int         AS n24,
+          COUNT(*) FILTER (WHERE ts > NOW() - INTERVAL '7 days')::int           AS n7d,
+          COUNT(*) FILTER (WHERE status = 200)::int                             AS ok,
+          COUNT(*) FILTER (WHERE status = 404)::int                             AS sin_cobertura,
+          COUNT(*) FILTER (WHERE status = 401)::int                             AS sin_llave,
+          COUNT(DISTINCT cp) FILTER (WHERE status IN (200,404))::int            AS cps,
+          COUNT(DISTINCT ip)::int                                               AS conexiones
+        FROM gas_lp_consultas`);
+      const r = g.rows[0] || {};
+      const utiles = (r.ok || 0) + (r.sin_cobertura || 0);
+      const horas = r.ultima ? (Date.now() - new Date(r.ultima).getTime()) / 3600000 : null;
+      gaslp = {
+        arrancado: !!r.primera,
+        primera: r.primera, ultima: r.ultima,
+        n24h: r.n24, n7d: r.n7d,
+        ok: r.ok, sin_cobertura: r.sin_cobertura, sin_llave: r.sin_llave,
+        cps: r.cps, conexiones: r.conexiones,
+        pct_sin_cobertura: utiles ? Math.round(100 * r.sin_cobertura / utiles) : 0,
+        horas_sin_uso: horas === null ? null : Math.round(horas),
+        // Ámbar por dos motivos distintos: que no lo hayan estrenado, o que
+        // lo estrenaron y se enfriaron. Los dos piden una llamada.
+        alerta: !r.primera || (horas !== null && horas > 72) ||
+                (utiles >= 20 && (100 * r.sin_cobertura / utiles) > 10)
+      };
+    } catch (e) { gaslp = { error: true }; }
+
+    res.json({ generado: new Date().toISOString(), clara, cobee, seed, cortes, publica, uso, usoClientes, prospectos, bloqueos, conexiones, gaslp });
   } catch (err) {
     console.error("ERROR /status/checks:", err);
     res.status(500).json({ error: "Error corriendo los checks" });

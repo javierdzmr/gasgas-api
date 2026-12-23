@@ -116,6 +116,14 @@ main{max-width:900px;margin:0 auto;padding:22px 18px 40px;display:none}
     </div>
   </div>
 
+  <div class="card" id="c-gaslp" style="align-items:flex-start">
+    <span class="foco duda" style="margin-top:4px"></span>
+    <div class="info">
+      <div class="nombre">Demo de Gas LP · Clara <span class="gran" id="glp-n" style="margin-left:6px"></span></div>
+      <div class="det" id="glp-det" style="margin-top:8px;line-height:1.8"></div>
+    </div>
+  </div>
+
   <div class="footer" id="pie">se actualiza solo cada 60 segundos</div>
   <div class="footer" style="margin-top:6px">El conteo de uso es de la API propia (pasa por nuestro servidor) y se reinicia con cada despliegue. El tráfico de Clara y cobee corre en Northflank y no queda registrado aquí.</div>
 </main>
@@ -191,6 +199,31 @@ async function cargar(){
         $("con-det").innerHTML = C.en_uso + " de " + C.tope + " en uso · " + C.inactivas + " inactivas"
           + (C.atoradas > 0 ? '<br><span style="color:#E8C36A">⚠ ' + C.atoradas + ' atoradas en transacción</span>' : "")
           + (C.pct >= 70 ? '<br><span style="color:#E8C36A">⚠ arriba del 70%: revisar antes de desplegar</span>' : "");
+      }
+    }
+    if (j.gaslp) {
+      const G = j.gaslp, foco = $("c-gaslp").querySelector(".foco");
+      if (G.error) { $("glp-det").textContent = "no disponible"; foco.className = "foco duda"; }
+      else if (!G.arrancado) {
+        $("glp-n").textContent = "0";
+        $("glp-n").style.color = "#E8C36A";
+        foco.className = "foco duda";
+        $("glp-det").innerHTML = '<span style="color:#E8C36A">todavía no lo estrenan</span>'
+          + (G.sin_llave ? '<br>' + G.sin_llave + ' intentos sin llave válida' : '')
+          + '<br><span style="color:rgba(255,255,255,.4)">el demo corre hasta el 15 de enero</span>';
+      } else {
+        $("glp-n").textContent = G.n7d;
+        $("glp-n").style.color = G.alerta ? "#E8C36A" : "#00A94F";
+        foco.className = "foco " + (G.alerta ? "duda" : "ok");
+        const frio = G.horas_sin_uso !== null && G.horas_sin_uso > 72;
+        $("glp-det").innerHTML =
+            G.n24h + ' consultas hoy · ' + G.n7d + ' en 7 días · ' + G.cps + ' códigos postales distintos'
+          + '<br>arrancaron el ' + horaMX(G.primera)
+          + '<br>última hace ' + (G.horas_sin_uso === 0 ? 'menos de 1 h' : G.horas_sin_uso + ' h')
+          + (frio ? ' <span style="color:#E8C36A">⚠ se enfriaron</span>' : '')
+          + '<br>sin cobertura: ' + G.sin_cobertura + ' de ' + (G.ok + G.sin_cobertura)
+          + ' (' + G.pct_sin_cobertura + '%)'
+          + (G.pct_sin_cobertura > 10 ? ' <span style="color:#E8C36A">⚠ consultan muchos CP que no cubrimos</span>' : '');
       }
     }
     if (j.bloqueos) {
