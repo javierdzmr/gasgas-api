@@ -212,6 +212,26 @@ app.use("/api", (req, res, next) => {
 });
 
 // ==============================
+// 🕵️ IP real del cliente
+//    ⚠️ Cloudflare NO protege `x-forwarded-for`: si el cliente manda el suyo,
+//    Cloudflare solo AGREGA la IP real al final. Tomar el primer valor
+//    —lo que hacían los 7 topes por IP de este archivo— deja que cualquiera
+//    se invente una IP distinta en cada petición y los anule por completo.
+//    El peor caso era el PIN de /status: 10 intentos por 15 min dejaban de
+//    contar y el PIN quedaba expuesto a fuerza bruta.
+//    `cf-connecting-ip` la pone Cloudflare y el cliente no puede falsificarla.
+//    Sin Cloudflare de por medio, la última entrada de la lista es la que
+//    agregó el proxy de enfrente, así que es la única confiable.
+// ==============================
+function ipCliente(req) {
+  const cf = String(req.headers["cf-connecting-ip"] || "").trim();
+  if (cf) return cf.slice(0, 60);
+  const partes = String(req.headers["x-forwarded-for"] || "").split(",").filter(s => s.trim());
+  const ultima = partes.length ? partes[partes.length - 1].trim() : "";
+  return (ultima || req.socket?.remoteAddress || req.ip || "").slice(0, 60);
+}
+
+// ==============================
 // 🔹 PRECIOS
 // ==============================
 app.get("/api/precios", async (req, res) => {
@@ -477,7 +497,7 @@ app.post("/api/lead", async (req, res) => {
       return res.status(400).json({ ok: false, error: "Correo inválido" });
     }
 
-    const ip = String(req.headers["x-forwarded-for"] || req.ip || "").split(",")[0].trim().slice(0, 60);
+    const ip = ipCliente(req);
     const ua = String(req.headers["user-agent"] || "").slice(0, 300);
 
     // 1) Captura garantizada en el log de Render (aunque la DB no escriba)
@@ -819,7 +839,7 @@ const DEMO_CPS = {
 };
 const demoCpHits = new Map(); // ip -> { n, reset }
 function demoCpRateLimit(req, res) {
-  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  const ip = ipCliente(req) || "?";
   const ahora = Date.now();
   let reg = demoCpHits.get(ip);
   if (!reg || ahora > reg.reset) { reg = { n: 0, reset: ahora + 3600_000 }; demoCpHits.set(ip, reg); }
@@ -893,7 +913,7 @@ app.get("/api/demo/cp", async (req, res) => {
 // ==============================
 const gaslpHits = new Map(); // ip -> { n, reset }
 function gaslpRateLimit(req, res) {
-  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  const ip = ipCliente(req) || "?";
   const ahora = Date.now();
   let reg = gaslpHits.get(ip);
   if (!reg || ahora > reg.reset) { reg = { n: 0, reset: ahora + 3600_000 }; gaslpHits.set(ip, reg); }
@@ -969,7 +989,8 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
         cp,
         error: "No tenemos precio de Gas LP para ese código postal.",
         motivo: "El código postal no está en nuestro padrón de ubicaciones, o su municipio no aparece en la publicación vigente.",
-        cobertura: "7,870 de 7,886 códigos postales (99.8%).",
+        // Sin cifra fija: la cobertura se mueve cada semana con la publicación.
+        cobertura: "Cubrimos más del 99% de los códigos postales donde hay estación.",
         contacto: "hola@gasgas.com.mx"
       });
     }
@@ -1152,7 +1173,7 @@ async function turnstileValido(token, ip) {
  * Nunca lanza — registrar no puede tumbar la respuesta al usuario.
  */
 function anotarBloqueo(motivo, req, datos = {}) {
-  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || null;
+  const ip = ipCliente(req) || null;
   pool.query(
     `INSERT INTO solicitudes_bloqueadas (motivo, email, dominio, empresa, ip, user_agent)
      VALUES ($1,$2,$3,$4,$5,$6)`,
@@ -1167,7 +1188,7 @@ function anotarBloqueo(motivo, req, datos = {}) {
 
 const solicitudesPorIp = new Map();
 function limiteSolicitudes(req, res) {
-  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  const ip = ipCliente(req) || "?";
   const ahora = Date.now();
   let reg = solicitudesPorIp.get(ip);
   if (!reg || ahora > reg.reset) { reg = { n: 0, reset: ahora + 3600_000 }; solicitudesPorIp.set(ip, reg); }
@@ -1392,10 +1413,10 @@ app.post("/api/solicitar-acceso", async (req, res) => {
       });
     }
 
-    const ipCliente = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || null;
+    const ipDelSolicitante = ipCliente(req) || null;
 
     // 🛡️ Turnstile: filtra bots antes de gastar cuota de correo
-    if (!await turnstileValido(b.turnstile_token, ipCliente)) {
+    if (!await turnstileValido(b.turnstile_token, ipDelSolicitante)) {
       anotarBloqueo("verificacion_fallida", req, rastro);
       return res.status(403).json({
         error: "verificacion_fallida",
@@ -1414,7 +1435,7 @@ app.post("/api/solicitar-acceso", async (req, res) => {
     }
 
     // 🛡️ Topes por correo, por empresa, por conexión y global del día
-    const tope = await topesDeEmision(email, dominio, ipCliente);
+    const tope = await topesDeEmision(email, dominio, ipDelSolicitante);
     if (tope) {
       anotarBloqueo(tope.error, req, rastro);
       return res.status(tope.codigo).json({ error: tope.error, mensaje: tope.mensaje });
@@ -1423,7 +1444,7 @@ app.post("/api/solicitar-acceso", async (req, res) => {
     const est = estimar(nivel, areas.length, historico);
 
     // Prospecto
-    const ip = ipCliente;
+    const ip = ipDelSolicitante;
     const ins = await pool.query(
       `INSERT INTO prospectos (nombre, empresa, email, dominio, whatsapp, nivel, cobertura, areas, historico, caso_uso, estimado_min, estimado_max, ip, user_agent)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`,
@@ -1506,7 +1527,7 @@ function statusAutorizado(req) {
 
 app.post("/api/status/login", (req, res) => {
   res.set("Cache-Control", "no-store");
-  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "?";
+  const ip = ipCliente(req) || "?";
   const ahora = Date.now();
   let reg = statusIntentos.get(ip);
   if (!reg || ahora > reg.reset) { reg = { n: 0, reset: ahora + 15 * 60000 }; statusIntentos.set(ip, reg); }
