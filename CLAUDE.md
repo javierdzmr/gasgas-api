@@ -1,5 +1,5 @@
 # CLAUDE.md — GasGas Analytics
-Checkpoint: **24 Agosto 2026**
+Checkpoint: **30 Diciembre 2026**
 
 Este archivo provee contexto a Claude cuando trabaja en este repositorio.
 
@@ -288,6 +288,99 @@ y queremos enterarnos.
 
 ---
 
+## Gas LP (22 Dic 2026 · carga automática 30 Dic)
+
+Segunda línea de producto: los **precios máximos de Gas LP** que publica la CNE
+cada semana. Nada que ver con las gasolinas — fuente distinta, tabla distinta,
+frecuencia semanal en vez de diaria.
+
+### De dónde sale
+Página del artículo: `https://www.gob.mx/cne/articulos/precios-maximos-de-gas-lp-399035`
+
+⚠️ **El número de archivo del PDF CAMBIA cada semana** (`…/file/1122688/…`). No se
+puede armar la URL: hay que leer la página y tomar el primer enlace. La página
+también lista las semanas anteriores, que es de donde salió el histórico.
+Los HTML de gob.mx responden 403 sin `User-Agent` de navegador; el CDN de
+`/cms/uploads/` sí se deja bajar desde el contenedor.
+
+### `gas_lp_precios`
+Una fila por municipio y semana. **2,478 municipios**, 220 regiones, 32 estados.
+Columnas: `cvegeo`, `semana_inicio`, `semana_fin`, `estado`, `municipio_cne`,
+`municipio_inegi`, `region`, `precio_kg`, `precio_litro`, `cargado_en`.
+
+El precio NO es por municipio sino **por región**: 220 regiones, de las cuales 12
+traen dos precios (las fronterizas). La asignación municipio→región y la partición
+de precios dentro de cada región **no cambian de una semana a otra** — comprobado
+en las 5 semanas cargadas. Por eso una semana nueva se puede expresar con solo
+232 tripletas `region:grupo:kg:litro`.
+
+Cobertura: **7,884 de 7,884 códigos postales con estación (100%)** desde el 30 Dic.
+111 CPs caen en más de un municipio; de esos, 25 con precio distinto.
+
+### El proceso de carga
+`scripts/cargarGasLp.js` — lee la página, baja el PDF, lo analiza, **valida y solo
+entonces escribe**. Es idempotente: si la semana ya está, no hace nada.
+
+```bash
+node scripts/cargarGasLp.js              # la semana publicada
+node scripts/cargarGasLp.js --todas      # todas las que liste la página
+node scripts/cargarGasLp.js --simulacro  # analiza y valida sin escribir
+```
+
+Si algo no cuadra **no escribe nada** y manda correo a `ALERTAS_CORREOS`. Es
+deliberado: más vale quedarse con la semana anterior marcada como vencida que
+publicar precios mal leídos. Un precio equivocado llega al cliente sin que se note.
+
+### Por qué se lee por coordenadas y no por texto
+Son tres trampas, todas descubiertas a la mala el 30 Dic:
+
+1. **Municipios con nombre larguísimo invaden la columna de al lado.** "Heroica
+   Villa Tezoatlán de Segura y Luna, Cuna de la Independencia de Oaxaca" empieza
+   más a la izquierda que la columna de la entidad: leído de izquierda a derecha
+   sale como si el estado fuera el municipio. Por eso cada celda se asigna a la
+   columna cuyo **encabezado** le queda más cerca, recalibrando en cada página.
+2. **Agrupar los renglones redondeando la coordenada los parte en dos.** Celdas a
+   medio punto de distancia caían en renglones distintos: **32 renglones por PDF**
+   perdidos, siempre en silencio. Ahora se agrupa con tolerancia de 3 puntos.
+3. **"1 de 73" es el pie de página**, no un renglón de datos. Solo cuenta como
+   ilegible lo que trae importes y aun así no se deja leer.
+
+Los dos primeros costaron que **Dolores Hidalgo Cuna de la Independencia Nacional
+(11 estaciones) y Tezoatlán (1)** nunca se cargaran: 8 códigos postales sin precio.
+
+### Homónimos: Oaxaca
+Hay **dos municipios llamados "San Juan Mixtepec"** (regiones 139 y 148, con precio
+distinto) y **dos "San Pedro Mixtepec"** (misma región). El nombre NO es llave: se
+empareja por `(estado, municipio, región)` y cada clave del INEGI se entrega una
+sola vez. Si una clave se repitiera, dos plazas compartirían precio: el proceso
+falla antes de escribir.
+
+Por lo mismo, **no se valida que el nombre de la plaza sea único** — repetirse es
+legítimo. Lo que sí tiene que ser único es el `cvegeo`.
+
+### Cómo verificar una carga
+Comparar la huella de la semana contra el PDF, no solo el número de filas:
+
+```sql
+select semana_inicio, count(*),
+       md5(string_agg(f, ',' order by f)) huella
+  from (select semana_inicio,
+               region||':'||to_char(precio_kg,'FM990.00')||':'||
+               to_char(precio_litro,'FM990.00')||'x'||count(*) f
+          from gas_lp_precios group by semana_inicio, region, precio_kg, precio_litro) t
+ group by 1 order by 1;
+```
+
+Las 5 semanas cargadas (29 Nov → 2 Ene) coinciden exactamente con su PDF oficial.
+Dato curioso ya verificado: **13–19 y 20–26 Dic tienen precios idénticos**; la CNE
+no los movió esa semana, no es un error de carga.
+
+### Pendientes de Gas LP
+- La semana del **22–28 Nov tiene 2,473 filas** en vez de 2,478. Su PDF ya no
+  aparece en la página del artículo; faltan esas 5 plazas.
+- `gas_lp_consultas` registra quién consulta el demo. Hasta el 30 Dic **no se
+  escribía nada**: por eso no sabemos si Clara ya empezó a usar el servicio.
+
 ## Cron Jobs (Render)
 
 | Nombre | Script | Schedule (UTC) | Hora México | Función |
@@ -295,6 +388,7 @@ y queremos enterarnos.
 | update-precios-historico | updateHistoricos.js | `50 11 * * *` | 5:50 AM | Stats legacy — corre primero |
 | update-precios-agregados | updateAgregados.js | `30 2,12,16,18,20,22,23 * * *` | **7 cortes**: 6:30, 10:30, 12:30, 14:30, 16:30, 17:30, 20:30 | Crea tablas + recalcula promedios. **Cálculo incremental (8 Ago 2026)** |
 | update-historicos-daily | updateHistoricosDaily.js | 4× al día (8,14,20,2 UTC) | — | Serie diaria + auto-rebuild |
+| cargar-gas-lp | cargarGasLp.js | `25 13 * * *` | 7:25 AM | Gas LP semanal. **Corre a diario a propósito**: es idempotente y así un sábado que la CNE publique tarde se corrige solo al día siguiente, en vez de esperar una semana |
 
 ### ⚡ Cálculo incremental (8 Ago 2026)
 `updateAgregados.js` compara `MAX(date)` de `prices` contra `MAX(updated_at)` de `precios_agregados`:
@@ -581,6 +675,18 @@ Solo se registra lo que el cliente puede notar: **campos y endpoints nuevos, fre
     o parecerá que el cambio no subió
 
 ---
+
+28. **El analizador de un PDF puede perder renglones en silencio** — agrupar por
+    coordenada redondeada partía 32 renglones por archivo sin avisar, y el total
+    seguía pareciendo razonable. Regla: todo analizador de PDF valida el conteo
+    contra un rango esperado y **falla ruidosamente**; un número plausible no es
+    prueba de nada
+29. **Un nombre propio no es llave** — Oaxaca tiene dos municipios con el mismo
+    nombre y precio distinto. Antes de emparejar por nombre, comprobar que el
+    nombre identifica una sola cosa
+30. **Verificar contra la fuente, no contra el paso anterior** — la carga del
+    27 Dic se dio por buena comparándola con lo que había extraído el analizador,
+    no con el PDF. Los dos coincidían y los dos estaban mal: faltaban 2 municipios
 
 ## Historial reciente (5–9 Agosto 2026)
 
