@@ -719,9 +719,47 @@ function gaslpRateLimit(req, res) {
   return true;
 }
 
+// ==============================
+// 📋 TELEMETRIA DEL DEMO DE GAS LP (30 Dic 2026)
+//
+//    La tabla gas_lp_consultas existia desde el 22 Dic con las columnas
+//    exactas para esto, y gasgas_ro ya tenia permiso de INSERT, pero nadie
+//    escribia en ella. El demo se le mando a un cliente el 22 y no habia
+//    forma de saber si lo habia probado: ni esta tabla, ni el contador de
+//    llaves (solo cuenta las gg_test_, y esta no lo es), ni los logs de
+//    Render, que no registran accesos HTTP.
+//
+//    Se registra TODO, incluidos los fallos. Un 401 repetido significa que
+//    el cliente tiene mal la llave, y eso hay que saberlo el mismo dia, no
+//    cuando se queje.
+//
+//    El INSERT corre en res.on("finish"), o sea DESPUES de haber respondido,
+//    y se traga cualquier error: la telemetria jamas debe tumbar la consulta
+//    de un cliente.
+// ==============================
+function registrarConsultaGasLp(req, res, municipio) {
+  const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() ||
+             req.socket.remoteAddress || null;
+  pool.query(
+    `INSERT INTO gas_lp_consultas (ts, cp, status, municipio, ip, user_agent)
+     VALUES (NOW(), $1, $2, $3, $4, $5)`,
+    [
+      String(req.params.cp || "").slice(0, 20),
+      res.statusCode,
+      municipio,
+      ip,
+      String(req.headers["user-agent"] || "").slice(0, 300)
+    ]
+  ).catch((err) => console.error("[gas-lp] no se registro la consulta:", err.message));
+}
+
 app.get("/api/demo/gas-lp/:cp", async (req, res) => {
   // Respuesta con llave: nunca debe quedarse en una caché compartida.
   res.set("Cache-Control", "no-store");
+  // El municipio solo se conoce si la consulta llega a resolverse; se captura
+  // aqui para que el registro lo incluya cuando exista.
+  let municipioResuelto = null;
+  res.on("finish", () => registrarConsultaGasLp(req, res, municipioResuelto));
   try {
     const llave = process.env.GASLP_DEMO_KEY;
     if (!llave) {
@@ -764,7 +802,8 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
              l.precio_litro::text       AS precio_litro,
              l.precio_kg::text          AS precio_kilo,
              l.semana_inicio::text      AS semana_inicio,
-             l.semana_fin::text         AS semana_fin
+             l.semana_fin::text         AS semana_fin,
+             (l.semana_fin < (NOW() AT TIME ZONE 'America/Mexico_City')::date) AS vencida
         FROM mun m
         JOIN gas_lp_precios l
           ON l.cvegeo = m.cvegeo
@@ -783,6 +822,7 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
     }
 
     const p = rows[0];
+    municipioResuelto = p.municipio;
     const salida = {
       cp,
       municipio: p.municipio,
@@ -796,7 +836,23 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
         iva: "incluido",
         tipo: "precio máximo autorizado"
       },
-      vigencia: { desde: p.semana_inicio, hasta: p.semana_fin, frecuencia: "semanal" },
+      // ⚠️ VIGENCIA EXPLICITA (30 Dic 2026)
+      //    El dato oficial es semanal y la carga NO es automatica: si nadie
+      //    sube la semana nueva, este endpoint seguiria contestando feliz con
+      //    el precio viejo. Para un cliente que lo usa como referencia de
+      //    control eso es peor que no contestar: un cargo legitimo se veria
+      //    irregular. Por eso `vigente` se calcula contra la fecha de hoy en
+      //    Mexico, y cuando es false la respuesta lo dice en texto.
+      vigencia: {
+        desde: p.semana_inicio,
+        hasta: p.semana_fin,
+        frecuencia: "semanal",
+        vigente: !p.vencida,
+        ...(p.vencida ? {
+          aviso: "Este es el ultimo precio que tenemos cargado y su semana ya termino. " +
+                 "No es el precio maximo vigente de hoy. Escribanos a hola@gasgas.com.mx."
+        } : {})
+      },
       demo: true,
       nota: "Demostración. El Gas LP se publica como precio máximo autorizado por municipio, no como precio observado en cada estación."
     };
