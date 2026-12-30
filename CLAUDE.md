@@ -331,6 +331,16 @@ Si algo no cuadra **no escribe nada** y manda correo a `ALERTAS_CORREOS`. Es
 deliberado: más vale quedarse con la semana anterior marcada como vencida que
 publicar precios mal leídos. Un precio equivocado llega al cliente sin que se note.
 
+**Revisa el PDF todos los días, aunque la semana ya esté cargada.** Lee la
+publicación vigente y la compara plaza por plaza contra lo guardado; si deja de
+coincidir, avisa por correo y termina en error. Cuesta ~20 segundos diarios y es
+lo que evita enterarse de que la CNE cambió el formato justo el sábado, con la
+semana nueva encima. `--simulacro` hace lo mismo pero no escribe nunca.
+
+Corriendo en Render como **cargar-gas-lp** desde el 30 Dic 2026, verificado de
+punta a punta: lee la página, baja el PDF, extrae las 2,478 plazas y confirma
+que coinciden con la base.
+
 ### Por qué se lee por coordenadas y no por texto
 Son tres trampas, todas descubiertas a la mala el 30 Dic:
 
