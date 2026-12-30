@@ -297,7 +297,8 @@ async function avisar(titulo, cuerpo) {
     .split(",").map(s => s.trim()).filter(Boolean);
   if (!KEY || !A.length) { console.error("Sin SENDGRID_API_KEY: el aviso no sale por correo."); return false; }
   const texto = `REQUIERE ATENCIÓN\n${titulo}\n\n${cuerpo}\n\n` +
-    `La semana no se cargó: los clientes siguen recibiendo la anterior, marcada como vencida.\n` +
+    `No se escribió nada en la base. Si era una semana nueva, los clientes siguen\n` +
+    `recibiendo la anterior, marcada como vencida.\n\n` +
     `Página de la CNE: ${PAGINA_CNE}\nTablero: https://gasgas.com.mx/status`;
   try {
     const r = await fetch("https://api.sendgrid.com/v3/mail/send", {
@@ -335,11 +336,11 @@ async function main() {
       const previas = await client.query(
         "select count(*)::int n from gas_lp_precios where semana_inicio = $1", [semana.inicio]);
       const yaEstaba = previas.rows[0].n >= LIMITES.filasMin;
-      // En una corrida normal, una semana ya cargada se salta y no se vuelve a
-      // bajar el PDF. El simulacro sí lo revisa: es la única forma de comprobar
-      // que el lector sigue funcionando sin esperar a que salga una semana nueva.
-      if (yaEstaba && !simulacro) { console.log(`  · ${etiqueta}: ya estaba (${previas.rows[0].n})`); continue; }
-      if (yaEstaba) console.log(`  · ${etiqueta}: ya estaba (${previas.rows[0].n}); el simulacro la revisa igual`);
+      // Aunque la semana ya esté cargada se vuelve a leer el PDF y se compara
+      // contra lo guardado. Cuesta unos segundos al día y es la única forma de
+      // enterarse de que la CNE cambió el formato ANTES del sábado, que es
+      // cuando hace falta que el lector funcione.
+      if (yaEstaba) console.log(`  · ${etiqueta}: ya estaba (${previas.rows[0].n}); se revisa de todos modos`);
 
       const pdf = await bajar(enlace.url, false);
       const leido = await analizarPdf(pdf);
@@ -350,7 +351,7 @@ async function main() {
       if (sin.length) console.log(`  ! ${etiqueta}: ${sin.length} plaza(s) sin clave, se omiten:`,
         sin.map(f => `${f.estado}/${f.municipio}`).join("; "));
 
-      if (simulacro && yaEstaba) {
+      if (yaEstaba) {
         const cmp = await client.query(
           `select count(*)::int filas,
                   count(*) filter (where (cvegeo, precio_kg, precio_litro) in (
@@ -359,10 +360,18 @@ async function main() {
           [semana.inicio, resueltas.map(f => f.cvegeo),
            resueltas.map(f => f.kg), resueltas.map(f => f.litro)]);
         const { filas, iguales } = cmp.rows[0];
-        const veredicto = (filas === resueltas.length && iguales === filas)
+        const cuadra = filas === resueltas.length && iguales === filas;
+        const veredicto = cuadra
           ? "el PDF y lo guardado coinciden"
           : `DISCREPANCIA: en la base ${filas}, en el PDF ${resueltas.length}, coinciden ${iguales}`;
-        console.log(`  ✓ ${etiqueta}: lei ${leido.filas.length} plazas del PDF. ${veredicto}`);
+        console.log(`  ${cuadra ? "✓" : "✗"} ${etiqueta}: lei ${leido.filas.length} plazas del PDF. ${veredicto}`);
+        // Una diferencia aquí significa que lo que el cliente recibe ya no es lo
+        // que publicó la CNE. No se corrige solo: hay que mirarlo.
+        if (!cuadra) {
+          await avisar("lo guardado no coincide con la publicacion",
+            `Semana ${etiqueta}.\n${veredicto}\n\nNo se cambio nada en la base.`);
+          process.exitCode = 1;
+        }
         hechas.push({ semana: etiqueta, revision: veredicto });
         continue;
       }
