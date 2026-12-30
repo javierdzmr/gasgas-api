@@ -334,7 +334,12 @@ async function main() {
 
       const previas = await client.query(
         "select count(*)::int n from gas_lp_precios where semana_inicio = $1", [semana.inicio]);
-      if (previas.rows[0].n >= LIMITES.filasMin) { console.log(`  · ${etiqueta}: ya estaba (${previas.rows[0].n})`); continue; }
+      const yaEstaba = previas.rows[0].n >= LIMITES.filasMin;
+      // En una corrida normal, una semana ya cargada se salta y no se vuelve a
+      // bajar el PDF. El simulacro sí lo revisa: es la única forma de comprobar
+      // que el lector sigue funcionando sin esperar a que salga una semana nueva.
+      if (yaEstaba && !simulacro) { console.log(`  · ${etiqueta}: ya estaba (${previas.rows[0].n})`); continue; }
+      if (yaEstaba) console.log(`  · ${etiqueta}: ya estaba (${previas.rows[0].n}); el simulacro la revisa igual`);
 
       const pdf = await bajar(enlace.url, false);
       const leido = await analizarPdf(pdf);
@@ -345,6 +350,22 @@ async function main() {
       if (sin.length) console.log(`  ! ${etiqueta}: ${sin.length} plaza(s) sin clave, se omiten:`,
         sin.map(f => `${f.estado}/${f.municipio}`).join("; "));
 
+      if (simulacro && yaEstaba) {
+        const cmp = await client.query(
+          `select count(*)::int filas,
+                  count(*) filter (where (cvegeo, precio_kg, precio_litro) in (
+                      select * from unnest($2::text[], $3::numeric[], $4::numeric[]))) ::int iguales
+             from gas_lp_precios where semana_inicio = $1`,
+          [semana.inicio, resueltas.map(f => f.cvegeo),
+           resueltas.map(f => f.kg), resueltas.map(f => f.litro)]);
+        const { filas, iguales } = cmp.rows[0];
+        const veredicto = (filas === resueltas.length && iguales === filas)
+          ? "el PDF y lo guardado coinciden"
+          : `DISCREPANCIA: en la base ${filas}, en el PDF ${resueltas.length}, coinciden ${iguales}`;
+        console.log(`  ✓ ${etiqueta}: lei ${leido.filas.length} plazas del PDF. ${veredicto}`);
+        hechas.push({ semana: etiqueta, revision: veredicto });
+        continue;
+      }
       const r = await cargarSemana(client, semana, resueltas, simulacro);
       console.log(`  ✓ ${etiqueta}: ${JSON.stringify(r)}`);
       hechas.push({ semana: etiqueta, ...r });
