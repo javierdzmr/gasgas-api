@@ -690,7 +690,10 @@ app.get("/api/demo/cp", async (req, res) => {
 //    del INEGI el 22 Dic 2026 — NO el campo `municipio` viejo, que traía
 //    ciudades y estaba mal en el 48.4% del padrón.
 //
-//    Cobertura medida: 7,870 de 7,886 CPs con estación (99.8%).
+//    Cobertura medida: 7,884 de 7,884 CPs con estación (100%). Llegó al 100%
+//    el 30 Dic 2026, al cargar dos municipios que el lector del PDF perdía por
+//    tener nombre larguísimo: Dolores Hidalgo Cuna de la Independencia Nacional
+//    (11 estaciones) y Heroica Villa Tezoatlán de Segura y Luna (1).
 //    111 CPs caen en más de un municipio; de esos, 25 con precio distinto.
 //    En ese caso se devuelve el municipio con más estaciones y el detalle
 //    completo en `municipios_en_el_cp`: inventar un promedio sería esconder
@@ -816,7 +819,7 @@ app.get("/api/demo/gas-lp/:cp", async (req, res) => {
         cp,
         error: "No tenemos precio de Gas LP para ese código postal.",
         motivo: "El código postal no está en nuestro padrón de ubicaciones, o su municipio no aparece en la publicación vigente.",
-        cobertura: "7,870 de 7,886 códigos postales (99.8%).",
+        cobertura: "7,884 de 7,884 códigos postales con estación (100%).",
         contacto: "hola@gasgas.com.mx"
       });
     }
